@@ -111,7 +111,7 @@
 
   <label class="f">٢. الموديل</label>
   <select id="modelSel"><option value="">احفظ المفتاح أول</option></select>
-  <div class="small" style="margin-top:4px">الأعلى في القائمة هو الأقوى. لو طلع لك خطأ حد الاستخدام، جرّب موديل <bdi dir="ltr">Flash</bdi>.</div>
+  <div class="small" style="margin-top:4px">الأعلى في القائمة هو أقوى موديل مجاني. موديلات <bdi dir="ltr">Pro</bdi> تحتاج حساب مدفوع. لو خلص الحد اليومي لموديل، الصفحة تنتقل للي بعده تلقائياً.</div>
 
   <label class="f">٣. سلايدات المادة (اختياري، بس ينصح فيه)</label>
   <div class="small">اختر ملف <bdi dir="ltr">PDF</bdi> لكل فصل من جهازك. الملفات تبقى في متصفحك، وتنرسل مع السؤال عشان <bdi dir="ltr">Gemini</bdi> يصحح من السلايدات نفسها.</div>
@@ -1159,9 +1159,10 @@ async function renderSlots(){
 
 /* --- key and model --- */
 const getKey = () => store.get("key","");
+// Free-tier keys get 0 requests on Pro models, so Flash ranks first; Pro stays in the list for paid keys.
 function modelRank(name){
   const v=parseFloat((name.match(/gemini-(\d+(?:\.\d+)?)/)||[0,0])[1]);
-  const tier=/pro/.test(name)?3:/flash-lite|lite/.test(name)?1:/flash/.test(name)?2:0;
+  const tier=/flash-lite|lite/.test(name)?1:/flash/.test(name)?3:/pro/.test(name)?2:0;
   return v*10+tier;
 }
 async function loadModels(){
@@ -1177,6 +1178,7 @@ async function loadModels(){
       .sort((a,b)=>modelRank(b.name)-modelRank(a.name));
     if(!ms.length) throw new Error("no models");
     const saved=store.get("model","");
+    store.set("models", ms.map(m=>m.name.replace(/^models\//,"")));
     sel.innerHTML=ms.map(m=>{const id=m.name.replace(/^models\//,"");return `<option value="${esc(id)}">${esc(m.displayName||id)} — ${esc(id)}</option>`;}).join("");
     sel.value = ms.some(m=>m.name.endsWith("/"+saved)) ? saved : ms[0].name.replace(/^models\//,"");
     store.set("model", sel.value);
@@ -1189,9 +1191,23 @@ async function loadModels(){
 function updateSettingsBtn(){ document.getElementById("settingsBtn").classList.toggle("ok", !!getKey()); }
 
 /* --- call Gemini --- */
+/* On a quota error (429), try the next models in rank order. Free keys have separate daily quotas per model,
+   so this also keeps grading working after one model's daily limit is used up. */
 async function gemini(parts, json){
-  const key=getKey(), model=store.get("model","");
-  if(!key||!model) throw new Error("NOKEY");
+  const first=store.get("model",""); if(!getKey()||!first) throw new Error("NOKEY");
+  const order=[first, ...store.get("models",[]).filter(m=>m!==first)].slice(0,8);
+  let lastErr;
+  for(const m of order){
+    try{
+      const out=await geminiOnce(m, parts, json);
+      if(m!==first){ store.set("model",m); const s=document.getElementById("modelSel"); if(s) s.value=m; }
+      return out;
+    }catch(e){ lastErr=e; if(!e.quota) throw e; }
+  }
+  throw lastErr;
+}
+async function geminiOnce(model, parts, json){
+  const key=getKey();
   const r=await fetch(`${API}/models/${encodeURIComponent(model)}:generateContent`,{
     method:"POST", headers:{"Content-Type":"application/json","x-goog-api-key":key},
     body:JSON.stringify({contents:[{role:"user",parts}],
@@ -1200,7 +1216,7 @@ async function gemini(parts, json){
   const j=await r.json().catch(()=>({}));
   if(!r.ok){
     const m=j.error?.message||("HTTP "+r.status);
-    if(r.status===429) throw new Error("خلص حد الاستخدام لهذا الموديل حالياً. انتظر دقيقة، أو اختر موديل Flash من الإعدادات. ("+m+")");
+    if(r.status===429){ const e=new Error("خلص حد الاستخدام المجاني في كل الموديلات المتاحة. انتظر دقيقة، أو جرّب بكرة. ("+m+")"); e.quota=true; throw e; }
     if(r.status===400||r.status===403) throw new Error("الطلب أو المفتاح فيه مشكلة: "+m);
     throw new Error(m);
   }

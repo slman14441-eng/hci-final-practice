@@ -1199,12 +1199,19 @@ let lastModel = "";
 async function gemini(parts, json){
   const first=store.get("model",""); if(!getKey()||!first) throw new Error("NOKEY");
   const order=[first, ...store.get("models",[]).filter(m=>m!==first)].slice(0,20);
+  // models with no free quota ("limit: 0") or retired for this key are skipped for the rest of the day
+  const today=new Date().toDateString(), deadStore=store.get("dead",{day:today,m:[]});
+  const dead=new Set(deadStore.day===today?deadStore.m:[]);
   let lastErr;
   for(const m of order){
+    if(dead.has(m)) continue;
     try{ const out=await geminiOnce(m, parts, json); lastModel=m; return out; }
-    catch(e){ lastErr=e; if(!e.quota) throw e; }
+    catch(e){
+      lastErr=e; if(!e.quota) throw e;
+      if(e.permanent){ dead.add(m); store.set("dead",{day:today,m:[...dead]}); }
+    }
   }
-  throw lastErr;
+  throw lastErr||new Error("كل الموديلات المجانية مشغولة أو خلص حدها الحين. انتظر دقيقة وجرّب مرة ثانية.");
 }
 async function geminiOnce(model, parts, json){
   const key=getKey();
@@ -1217,7 +1224,11 @@ async function geminiOnce(model, parts, json){
   if(!r.ok){
     const m=j.error?.message||("HTTP "+r.status);
     // 429 = quota used up, 500/503 = overloaded, 404 = model retired for this key: all worth trying the next model
-    if([429,500,503,404].includes(r.status)){ const e=new Error("كل الموديلات المجانية مشغولة أو خلص حدها الحين. انتظر دقيقة وجرّب مرة ثانية. ("+m+")"); e.quota=true; throw e; }
+    if([429,500,503,404].includes(r.status)){
+      const e=new Error("كل الموديلات المجانية مشغولة أو خلص حدها الحين. انتظر دقيقة وجرّب مرة ثانية. ("+m+")"); e.quota=true;
+      e.permanent = r.status===404 || /limit: 0\b|per ?day|PerDay/i.test(m);
+      throw e;
+    }
     if(r.status===400||r.status===403) throw new Error("الطلب أو المفتاح فيه مشكلة: "+m);
     throw new Error(m);
   }

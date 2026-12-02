@@ -1174,7 +1174,7 @@ async function loadModels(){
     const j=await r.json();
     if(!r.ok) throw new Error(j.error?.message||r.status);
     const ms=(j.models||[]).filter(m=>(m.supportedGenerationMethods||[]).includes("generateContent")
-        && /gemini/.test(m.name) && !/(embed|tts|image|audio|live|aqa|robotics|computer|learnlm|gemma)/i.test(m.name))
+        && /gemini/.test(m.name) && !/(embed|tts|image|audio|live|aqa|robotics|computer|learnlm|gemma|transcribe|omni|banana|customtools)/i.test(m.name))
       .sort((a,b)=>modelRank(b.name)-modelRank(a.name));
     if(!ms.length) throw new Error("no models");
     const saved=store.get("model","");
@@ -1193,16 +1193,16 @@ function updateSettingsBtn(){ document.getElementById("settingsBtn").classList.t
 /* --- call Gemini --- */
 /* On a quota error (429), try the next models in rank order. Free keys have separate daily quotas per model,
    so this also keeps grading working after one model's daily limit is used up. */
+// The chosen model is always tried first; the fallback is per request and is not saved,
+// so the page returns to the stronger model once it is available again.
+let lastModel = "";
 async function gemini(parts, json){
   const first=store.get("model",""); if(!getKey()||!first) throw new Error("NOKEY");
-  const order=[first, ...store.get("models",[]).filter(m=>m!==first)].slice(0,8);
+  const order=[first, ...store.get("models",[]).filter(m=>m!==first)].slice(0,20);
   let lastErr;
   for(const m of order){
-    try{
-      const out=await geminiOnce(m, parts, json);
-      if(m!==first){ store.set("model",m); const s=document.getElementById("modelSel"); if(s) s.value=m; }
-      return out;
-    }catch(e){ lastErr=e; if(!e.quota) throw e; }
+    try{ const out=await geminiOnce(m, parts, json); lastModel=m; return out; }
+    catch(e){ lastErr=e; if(!e.quota) throw e; }
   }
   throw lastErr;
 }
@@ -1216,7 +1216,8 @@ async function geminiOnce(model, parts, json){
   const j=await r.json().catch(()=>({}));
   if(!r.ok){
     const m=j.error?.message||("HTTP "+r.status);
-    if(r.status===429){ const e=new Error("خلص حد الاستخدام المجاني في كل الموديلات المتاحة. انتظر دقيقة، أو جرّب بكرة. ("+m+")"); e.quota=true; throw e; }
+    // 429 = quota used up, 500/503 = overloaded, 404 = model retired for this key: all worth trying the next model
+    if([429,500,503,404].includes(r.status)){ const e=new Error("كل الموديلات المجانية مشغولة أو خلص حدها الحين. انتظر دقيقة وجرّب مرة ثانية. ("+m+")"); e.quota=true; throw e; }
     if(r.status===400||r.status===403) throw new Error("الطلب أو المفتاح فيه مشكلة: "+m);
     throw new Error(m);
   }
@@ -1271,7 +1272,8 @@ async function gradeWithGemini(){
   const prompt = `${GRADER}\n\n${ground}\n\n=== QUESTION (${q.marks} marks) ===\n${q.text}${q.figs?"\n[The question has a figure; I cannot attach it. Use the description in the question text.]":""}\n\n${rubric}\n\n=== MY ANSWER ===\n${a}`;
   try{
     const out=await gemini([...parts,{text:prompt}], false);
-    box.innerHTML=`<div class="card"><h3>تصحيح <bdi dir="ltr">Gemini</bdi> <span class="small">(${esc(store.get("model",""))}${have.length?"، من السلايدات":"، بدون سلايدات"})</span></h3>
+    box.innerHTML=`<div class="card"><h3>تصحيح <bdi dir="ltr">Gemini</bdi> <span class="small">(${esc(lastModel)}${have.length?"، من السلايدات":"، بدون سلايدات"})</span></h3>
+      ${lastModel!==store.get("model","")?`<div class="note">موديلك المختار (<bdi dir="ltr">${esc(store.get("model",""))}</bdi>) كان مشغول أو خلص حده، فصحّح بدله <bdi dir="ltr">${esc(lastModel)}</bdi>.</div>`:""}<h3 class="hidden"></h3>
       ${missing.length?`<div class="note">ما رفعت سلايدات الفصل ${missing.join(" و ")}، فالتصحيح لهذا الجزء مو مبني على السلايدات. ارفعها من الإعدادات.</div>`:""}
       <div class="ai">${md(out)}</div></div>`;
     store.set("ai:"+q.id, out);
